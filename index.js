@@ -31,16 +31,13 @@ async function main() {
       // connects and sees built-in tools; when WebSocket connects, full tool list is available.
       const altPort = parseInt(process.env.PROXY_PORT || '3001', 10);
       const embeddedWebmcpPort = parseInt(process.env.EMBEDDED_WEBMCP_PORT || '4798', 10);
+      // Write token file up front so MCP transport can read it; backend will overwrite with same token.
+      const tokenForEmbedded = (process.env.WEBMCP_SERVER_TOKEN || DEFAULT_TOKEN).trim();
+      fs.writeFileSync(TOKEN_FILE, tokenForEmbedded, 'utf8');
       process.stderr.write('[ProxyMCP] Starting MCP — server will load in background, tools register on the fly\n');
-      // Avoid EPIPE when Cursor closes stdio (e.g. after WebSocket errors).
-      process.stdout.on('error', (err) => {
-        if (err.code === 'EPIPE') return;
-        process.exit(1);
-      });
-      process.stderr.on('error', (err) => {
-        if (err.code === 'EPIPE') return;
-        process.exit(1);
-      });
+      // Ignore stdout/stderr errors (e.g. EPIPE when Cursor closes); do NOT exit or Cursor sees "Client closed".
+      process.stdout.on('error', () => {});
+      process.stderr.on('error', () => {});
       setImmediate(async () => {
         try {
           const { createServer } = require('./server.js');
@@ -63,6 +60,23 @@ async function main() {
       });
       // Use token file written by backend (same token as WebMCP server) to avoid 401.
       await runMcpStdio(embeddedWebmcpPort, { proxyPort: altPort, tokenFilePath: TOKEN_FILE });
+      // When Cursor disables the server it closes the pipe; exit and release ports.
+      let stdinClosed = false;
+      function onStdinClose() {
+        if (stdinClosed) return;
+        stdinClosed = true;
+        try {
+          const { shutdownServers } = require('./server.js');
+          if (shutdownServers) shutdownServers();
+          const { closeBrowser } = require('./browser-manager.js');
+          if (closeBrowser) closeBrowser().catch(() => {});
+        } catch (e) {}
+        process.exit(0);
+      }
+      process.stdin.once('end', onStdinClose);
+      process.stdin.once('close', onStdinClose);
+      // Keep process alive; stdio transport holds stdin but ref keeps event loop from exiting early.
+      setInterval(() => {}, 60000);
       return;
     } else if (serverToken === DEFAULT_TOKEN) {
       process.stderr.write('[ProxyMCP] Using default token. Run "node index.js --sse" first, or use --with-server.\n');
@@ -85,6 +99,15 @@ async function main() {
     await runMcpSse(webmcpPort, ssePort, serverToken, {
       mountOn: proxyApp,
       proxyPort,
+      onLastSessionClosed() {
+        try {
+          const { shutdownServers } = require('./server.js');
+          if (shutdownServers) shutdownServers();
+          const { closeBrowser } = require('./browser-manager.js');
+          if (closeBrowser) closeBrowser().catch(() => {});
+        } catch (e) {}
+        process.exit(0);
+      },
     });
   }
 
@@ -92,6 +115,13 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('Fatal:', err);
+  console.error('Fatal:', err.message || err);
+  if (err.code === 'EADDRINUSE') {
+    process.stderr.write('Port in use. Use different ports (see docs/PORTS.md), e.g. PORT=3010 WEBMCP_PORT=4799 node index.js --sse\n');
+  }
+  try {
+    const { shutdownServers } = require('./server.js');
+    if (shutdownServers) shutdownServers();
+  } catch (e) {}
   process.exit(1);
 });

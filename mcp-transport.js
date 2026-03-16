@@ -68,7 +68,7 @@ function fetchTokenFromProxy(proxyPort, timeoutMs = 5000) {
         try {
           const data = JSON.parse(body);
           if (data && typeof data.token === 'string') {
-            resolve(data.token);
+            resolve(data.token.trim());
           } else {
             reject(new Error('Invalid /api/token response'));
           }
@@ -123,6 +123,18 @@ let _savedWebmcpPort = null;
 let _savedRetryOptions = null;
 const pendingRequests = new Map();
 
+// Keep process alive on connection/pipe errors so Cursor does not see "Client closed".
+function isBenignError(err) {
+  const msg = (err && err.message) || '';
+  const code = err && err.code;
+  return (
+    (code === 'EPIPE' || code === 'ECONNRESET' || code === 'ERR_STREAM_DESTROYED') ||
+    msg.includes('Unexpected server response: 401') ||
+    msg.includes('Connection closed') ||
+    msg.includes('socket hang up')
+  );
+}
+
 process.on('uncaughtException', (err) => {
   if (_wsConnectionInProgress && err.message && err.message.includes('Unexpected server response: 401')) {
     _wsConnectionInProgress = false;
@@ -134,7 +146,23 @@ process.on('uncaughtException', (err) => {
     }
     return;
   }
+  if (isBenignError(err)) {
+    console.error('[MCP] (non-fatal):', err.message);
+    return;
+  }
+  try {
+    const { shutdownServers } = require('./server.js');
+    if (shutdownServers) shutdownServers();
+  } catch (e) {}
   process.exit(1);
+});
+
+process.on('unhandledRejection', (reason, promise) => {
+  if (isBenignError(reason)) {
+    console.error('[MCP] unhandledRejection (non-fatal):', reason && reason.message);
+    return;
+  }
+  console.error('[MCP] unhandledRejection:', reason);
 });
 let requestIdCounter = 1;
 const activeMcpServers = new Set();
@@ -268,22 +296,39 @@ function connectToWebSocketServer(webmcpPort, serverTokenOrOptions) {
   }
 
   if (isOptions && _savedProxyPort != null) {
-    const getToken = _savedTokenFilePath
-      ? readTokenFromFileWithRetry(_savedTokenFilePath)
-      : fetchTokenFromProxyWithRetry(_savedProxyPort);
-    return getToken.then(
+    // Prefer token from /api/token (live) so we connect as soon as proxy is up; fallback to token file.
+    function getToken() {
+      return fetchTokenFromProxyWithRetry(_savedProxyPort).catch((err) => {
+        if (_savedTokenFilePath) {
+          console.error('[MCP] /api/token not ready, using token file:', err.message);
+          return readTokenFromFileWithRetry(_savedTokenFilePath);
+        }
+        return Promise.reject(err);
+      });
+    }
+    return getToken().then(
       (token) => {
-        _savedServerToken = token;
-        return doConnect(token);
+        const t = (token || '').trim();
+        _savedServerToken = t;
+        return doConnect(t);
       },
       (err) => {
         console.error('[MCP] Token fetch failed:', err.message);
         return new Promise((_, rej) => rej(err));
       }
-    );
+    ).then(undefined, (err) => {
+      // Backend may still be starting; retry after 2s so WebSocket connects once server is up.
+      if (isOptions && (err.code === 'ECONNREFUSED' || (err.message && err.message.includes('ECONNREFUSED')))) {
+        console.error('[MCP] WebSocket not ready yet, retrying in 2s...');
+        setTimeout(() => connectToWebSocketServer(webmcpPort, serverTokenOrOptions).catch(() => {}), 2000);
+        return;
+      }
+      return Promise.reject(err);
+    });
   }
 
-  const token = serverTokenOrOptions || _savedServerToken;
+  const raw = serverTokenOrOptions || _savedServerToken;
+  const token = typeof raw === 'string' ? raw.trim() : raw;
   if (!token) {
     return Promise.reject(new Error('No token and no proxyPort to fetch token from'));
   }
@@ -536,6 +581,22 @@ async function runMcpSse(webmcpPort, ssePort, serverToken, options = {}) {
 
   const transports = {};
   const streamableTransports = {};
+  const EXIT_ON_LAST_CLOSE_DELAY_MS = 2000;
+  let exitOnLastCloseTimer = null;
+
+  function maybeExitOnLastSessionClosed() {
+    const onLast = options.onLastSessionClosed;
+    if (!onLast) return;
+    if (exitOnLastCloseTimer) clearTimeout(exitOnLastCloseTimer);
+    exitOnLastCloseTimer = setTimeout(() => {
+      exitOnLastCloseTimer = null;
+      const streamableCount = Object.keys(streamableTransports).length;
+      const legacyCount = Object.keys(transports).length;
+      if (streamableCount === 0 && legacyCount === 0) {
+        onLast();
+      }
+    }, EXIT_ON_LAST_CLOSE_DELAY_MS);
+  }
 
   async function handleStreamableHttp(req, res) {
     const sessionId = req.headers['mcp-session-id'] || req.headers['Mcp-Session-Id'];
@@ -585,6 +646,7 @@ async function runMcpSse(webmcpPort, ssePort, serverToken, options = {}) {
       transport.onclose = () => {
         const sid = transport.sessionId;
         if (sid) delete streamableTransports[sid];
+        maybeExitOnLastSessionClosed();
       };
       const mcpServer = createMcpServer(serverToken);
       await mcpServer.connect(transport);
@@ -655,6 +717,7 @@ async function runMcpSse(webmcpPort, ssePort, serverToken, options = {}) {
       res.on('close', () => {
         activeMcpServers.delete(mcpServer);
         delete transports[transport.sessionId];
+        maybeExitOnLastSessionClosed();
       });
       await mcpServer.connect(transport);
       process.stderr.write(`[MCP] GET /sse: SSE transport ready, sessionId=${transport.sessionId}\n`);

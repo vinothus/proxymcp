@@ -1,6 +1,6 @@
 {
   "name": "@vinoth320/proxymcp",
-  "version": "1.0.1",
+  "version": "1.0.8",
   "publishConfig": {
     "access": "public"
   },

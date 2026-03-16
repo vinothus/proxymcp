@@ -30,6 +30,25 @@ const { PROXY_CHANNEL, registerProxyTools } = require('./proxy-tools');
 
 const MCP_PATH = '/mcp';
 
+// Module-level refs so we can close servers on exit (releases ports cleanly).
+let _proxyServerRef = null;
+let _webmcpServerRef = null;
+
+function shutdownServers() {
+  if (_proxyServerRef) {
+    try {
+      _proxyServerRef.close();
+      _proxyServerRef = null;
+    } catch (e) {}
+  }
+  if (_webmcpServerRef) {
+    try {
+      _webmcpServerRef.close();
+      _webmcpServerRef = null;
+    } catch (e) {}
+  }
+}
+
 function generateToken() {
   return crypto.randomBytes(16).toString('hex');
 }
@@ -38,7 +57,7 @@ const DEFAULT_TOKEN = 'proxymcp-default-token';
 
 async function createServer(proxyPort, webmcpPort, options = {}) {
   const mcpWillMount = options.mcpWillMount === true;
-  const serverToken = process.env.WEBMCP_SERVER_TOKEN || DEFAULT_TOKEN;
+  const serverToken = (process.env.WEBMCP_SERVER_TOKEN || DEFAULT_TOKEN).trim();
 
   // --- Tools registry (WebMCP) ---
   const toolsRegistry = {};
@@ -449,10 +468,6 @@ async function createServer(proxyPort, webmcpPort, options = {}) {
   });
 
   const out = options.silent ? process.stderr : process.stdout;
-  proxyServer.listen(proxyPort, '0.0.0.0', () => {
-    out.write(`\n[ProxyMCP] Proxy UI: http://0.0.0.0:${proxyPort}\n`);
-    out.write(`[ProxyMCP] Chrome Profile: ${hasProfileAvailable() ? 'FOUND' : 'NOT FOUND'}\n\n`);
-  });
 
   // --- WebMCP server ---
   const webmcpServer = http.createServer((req, res) => {
@@ -464,12 +479,17 @@ async function createServer(proxyPort, webmcpPort, options = {}) {
   const webmcpWss = new WebSocket.Server({
     server: webmcpServer,
     verifyClient: (info, cb) => {
-      const url = new URL(info.req.url || '', 'http://localhost');
-      const token = url.searchParams.get('token');
-      const pathname = url.pathname || '/';
-      if (pathname === MCP_PATH) {
-        if (token === serverToken) return cb(true);
-        console.error('[WebMCP] 401: req.url=', info.req.url, 'received=', JSON.stringify(token), 'expected=', JSON.stringify(serverToken));
+      const rawUrl = info.req.url || info.req.path || '';
+      const url = new URL(rawUrl.startsWith('/') ? rawUrl : '/' + rawUrl, 'http://localhost');
+      const token = (url.searchParams.get('token') || url.searchParams.get('Token') || '').trim();
+      const pathname = (url.pathname || '/').replace(/\/$/, '') || '/';
+      const pathOk = pathname === MCP_PATH || pathname === '/mcp';
+      if (pathOk) {
+        if (token && token === serverToken) {
+          process.stderr.write('[WebMCP] WebSocket client accepted (token OK)\n');
+          return cb(true);
+        }
+        process.stderr.write(`[WebMCP] 401: tokenLen=${token.length} expectedLen=${serverToken.length}\n`);
         return cb(false, 401, 'Unauthorized');
       }
       return cb(true);
@@ -491,7 +511,7 @@ async function createServer(proxyPort, webmcpPort, options = {}) {
         clearTimeout(timeout);
         try {
           const data = JSON.parse(Buffer.from(msg.toString(), 'base64').toString('utf8'));
-          const token = data.token;
+          const token = (data.token || '').trim();
           if (token && token === serverToken) {
             const channelPath = (data.host || 'localhost').replace(/[.:]/g, '_');
             ws.send(JSON.stringify({
@@ -892,25 +912,47 @@ async function createServer(proxyPort, webmcpPort, options = {}) {
     });
   });
 
-  return new Promise((resolve) => {
-    webmcpServer.listen(webmcpPort, '0.0.0.0', () => {
-      out.write(`[ProxyMCP] WebMCP: ws://0.0.0.0:${webmcpPort}${MCP_PATH}?token=${serverToken}\n`);
-      out.write(`[ProxyMCP] MCP stdio: node index.js --stdio\n`);
-      out.write(`[ProxyMCP] MCP SSE:   node index.js --sse\n\n`);
-      resolve({
-        httpServer: proxyServer,
-        proxyApp,
-        webmcpServer,
-        serverToken,
-        executeProxyTool: executeProxyToolBound,
+  return new Promise((resolve, reject) => {
+    const onListenError = (err) => {
+      if (err.code === 'EADDRINUSE') {
+        process.stderr.write(`[ProxyMCP] ERROR: Port in use. Try: PORT=3010 WEBMCP_PORT=4799 node index.js --sse (or --stdio --with-server)\n`);
+      }
+      reject(err);
+    };
+    proxyServer.once('error', onListenError);
+    webmcpServer.once('error', onListenError);
+    proxyServer.listen(proxyPort, '0.0.0.0', () => {
+      out.write(`\n[ProxyMCP] Proxy UI: http://0.0.0.0:${proxyPort}\n`);
+      out.write(`[ProxyMCP] Chrome Profile: ${hasProfileAvailable() ? 'FOUND' : 'NOT FOUND'}\n\n`);
+      webmcpServer.listen(webmcpPort, '0.0.0.0', () => {
+        _proxyServerRef = proxyServer;
+        _webmcpServerRef = webmcpServer;
+        out.write(`[ProxyMCP] WebMCP: ws://0.0.0.0:${webmcpPort}${MCP_PATH}?token=${serverToken}\n`);
+        out.write(`[ProxyMCP] MCP stdio: node index.js --stdio\n`);
+        out.write(`[ProxyMCP] MCP SSE:   node index.js --sse\n\n`);
+        resolve({
+          httpServer: proxyServer,
+          proxyApp,
+          webmcpServer,
+          serverToken,
+          executeProxyTool: executeProxyToolBound,
+        });
       });
     });
   }).then((result) => {
+  function doShutdown() {
+    shutdownServers();
+    closeBrowser().catch(() => {});
+  }
   process.on('SIGINT', async () => {
-    console.log('\n[Shutdown] Closing browser...');
+    process.stderr.write('\n[Shutdown] Closing browser and servers...\n');
     await closeBrowser();
-    proxyServer.close();
-    webmcpServer.close();
+    shutdownServers();
+    process.exit(0);
+  });
+  process.on('SIGTERM', () => {
+    process.stderr.write('\n[Shutdown] SIGTERM: closing servers...\n');
+    doShutdown();
     process.exit(0);
   });
 
@@ -918,4 +960,4 @@ async function createServer(proxyPort, webmcpPort, options = {}) {
   });
 }
 
-module.exports = { createServer };
+module.exports = { createServer, shutdownServers };
