@@ -1,6 +1,9 @@
 {
-  "name": "proxymcp",
+  "name": "@vinoth320/proxymcp",
   "version": "1.0.0",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Proxy + WebMCP: headless browser with MCP tools, SSE and stdio transport",
   "author": "vinothus",
   "license": "MIT",
@@ -9,6 +12,7 @@
     "url": "https://github.com/vinothus/proxymcp.git"
   },
   "keywords": ["mcp", "cursor", "browser", "automation", "webmcp", "puppeteer", "stealth", "proxy"],
+  "files": ["index.js", "server.js", "browser-manager.js", "mcp-transport.js", "proxy-tools.js", "cookie-store.js", "public/", "extensions/"],
   "main": "index.js",
   "type": "commonjs",
   "scripts": {
