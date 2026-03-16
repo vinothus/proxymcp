@@ -53,7 +53,25 @@ See [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) for common Cursor errors ("Cannot
 
 ## MCP Client Config (Cursor)
 
-**Option 1: Streamable HTTP (recommended)** — Start server with `npm run start:sse`, then add:
+**Option 1: stdio with embedded server (recommended)** — No separate server; Cursor starts ProxyMCP and the proxy/WebMCP run in the same process. Add to `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "proxymcp-npm": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@vinoth320/proxymcp",
+        "--stdio",
+        "--with-server"
+      ]
+    }
+  }
+}
+```
+
+**Option 2: Streamable HTTP** — Start server with `npm run start:sse`, then add:
 
 ```json
 {
@@ -65,18 +83,16 @@ See [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) for common Cursor errors ("Cannot
 }
 ```
 
-**Option 2: stdio** — Run locally:
+**Option 3: stdio (local clone)** — Run from a local clone; ensure the proxy server is running first (`npm start` in another terminal), or use `--with-server`:
 
 ```json
 {
   "mcpServers": {
     "proxymcp": {
       "command": "node",
-      "args": ["C:\\path\\to\\proxymcp\\index.js", "--stdio"],
+      "args": ["C:\\path\\to\\proxymcp\\index.js", "--stdio", "--with-server"],
       "cwd": "C:\\path\\to\\proxymcp"
     }
   }
 }
 ```
-
-Ensure the proxy server is running first (`npm start` in another terminal), or use `--stdio` which starts both.
