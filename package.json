@@ -1,0 +1,38 @@
+{
+  "name": "proxymcp",
+  "version": "1.0.0",
+  "description": "Proxy + WebMCP: headless browser with MCP tools, SSE and stdio transport",
+  "author": "vinothus",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vinothus/proxymcp.git"
+  },
+  "keywords": ["mcp", "cursor", "browser", "automation", "webmcp", "puppeteer", "stealth", "proxy"],
+  "main": "index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "nodemon index.js",
+    "start:stdio": "node index.js --stdio",
+    "start:sse": "node index.js --sse",
+    "docker:build": "docker build -t proxymcp .",
+    "docker:run": "docker run -p 3000:3000 -p 4797:4797 proxymcp",
+    "test": "node test/test-runner.js --all",
+    "test:local": "node test/test-runner.js --local --sse",
+    "test:docker": "node test/test-runner.js --docker",
+    "test:proxy": "node test/proxy-e2e.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.6.1",
+    "cors": "^2.8.5",
+    "express": "^4.18.2",
+    "puppeteer": "^24.39.0",
+    "puppeteer-extra": "^3.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2",
+    "ws": "^8.16.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.2"
+  }
+}

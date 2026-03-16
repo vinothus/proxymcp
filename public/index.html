@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>StealthProxy — Live Remote Browser</title>
+<style>
+  :root {
+    --bg: #09090f; --surface: #111118; --border: #1e1e2e;
+    --accent: #7c3aed; --accent2: #06b6d4; --success: #10b981;
+    --warn: #f59e0b; --danger: #ef4444; --text: #e2e8f0; --muted: #64748b;
+    --mono: 'Consolas', 'Monaco', monospace; --sans: system-ui, sans-serif;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--bg); color: var(--text); font-family: var(--sans); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+
+  #topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0 16px; height: 48px; display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  #logo { font-size: 14px; font-weight: 800; color: var(--accent); white-space: nowrap; display: flex; align-items: center; gap: 6px; }
+  #logo::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:0.5; } }
+
+  #url-form { flex: 1; display: flex; gap: 6px; max-width: 700px; }
+  #url-input { flex: 1; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; color: var(--text); font-family: var(--mono); font-size: 13px; outline: none; }
+  #url-input:focus { border-color: var(--accent); }
+
+  .top-btn { border: none; border-radius: 6px; padding: 8px 14px; color: white; font-weight: 600; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  #load-btn { background: var(--accent); }
+  #load-btn:hover { background: #6d28d9; }
+  #refresh-btn { background: var(--accent2); display: none; }
+  #refresh-btn:hover { background: #0891b2; }
+
+  .mode-toggle { display: flex; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; flex-shrink: 0; }
+  .mode-btn { padding: 6px 10px; font-size: 11px; font-family: var(--mono); cursor: pointer; border: none; background: transparent; color: var(--muted); transition: all 0.2s; }
+  .mode-btn.active { background: var(--accent); color: white; }
+  .mode-btn:hover:not(.active) { color: var(--text); }
+  .mode-btn.profile-active { background: var(--warn); color: #000; }
+
+  #ws-status { display: flex; align-items: center; gap: 6px; font-size: 11px; font-family: var(--mono); color: var(--muted); flex-shrink: 0; }
+  .ws-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+  .ws-dot.connected { background: var(--success); box-shadow: 0 0 6px var(--success); }
+
+  #main { flex: 1; display: flex; overflow: hidden; }
+
+  #browser-panel { flex: 1; position: relative; background: #000; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  #browser-canvas { cursor: default; image-rendering: auto; max-width: 100%; max-height: 100%; }
+
+  #welcome { position: absolute; inset: 0; background: var(--bg); display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 16px; z-index: 5; }
+  #welcome h1 { font-size: 36px; font-weight: 800; color: var(--text); }
+  #welcome h1 span { color: var(--accent); }
+  #welcome p { font-size: 13px; color: var(--muted); font-family: var(--mono); text-align: center; max-width: 480px; line-height: 1.8; }
+  .welcome-modes { display: flex; gap: 12px; margin-top: 8px; }
+  .welcome-mode-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; width: 200px; cursor: pointer; text-align: center; transition: border-color 0.2s; }
+  .welcome-mode-card:hover { border-color: var(--accent); }
+  .welcome-mode-card h3 { font-size: 14px; margin-bottom: 6px; }
+  .welcome-mode-card p { font-size: 11px; line-height: 1.5; }
+  .welcome-mode-card.profile h3 { color: var(--warn); }
+  .welcome-mode-card.clean h3 { color: var(--accent2); }
+
+  #loading-overlay { position: absolute; inset: 0; background: rgba(9,9,15,0.9); display: none; align-items: center; justify-content: center; flex-direction: column; gap: 12px; z-index: 50; }
+  #loading-overlay.active { display: flex; }
+  .spinner { width: 36px; height: 36px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .loading-text { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+
+  #side-panel { width: 300px; background: var(--surface); border-left: 1px solid var(--border); display: flex; flex-direction: column; flex-shrink: 0; }
+  .panel-tabs { display: flex; border-bottom: 1px solid var(--border); }
+  .panel-tab { flex: 1; padding: 8px; font-size: 11px; font-family: var(--mono); color: var(--muted); cursor: pointer; text-align: center; border-bottom: 2px solid transparent; }
+  .panel-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+  .panel-tab:hover { color: var(--text); }
+  .panel-content { display: none; flex: 1; overflow: hidden; flex-direction: column; }
+  .panel-content.active { display: flex; }
+
+  #console-log { flex: 1; overflow-y: auto; padding: 8px; font-family: var(--mono); font-size: 11px; line-height: 1.6; }
+  .log-entry { padding: 3px 6px; border-radius: 3px; margin-bottom: 1px; }
+  .log-entry.info { color: var(--text); }
+  .log-entry.success { color: var(--success); }
+  .log-entry.warn { color: var(--warn); }
+  .log-entry.error { color: var(--danger); }
+
+  #inject-code { width: 100%; height: 120px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; color: var(--text); font-family: var(--mono); font-size: 11px; resize: vertical; outline: none; margin-bottom: 6px; }
+  .inject-btn { width: 100%; background: var(--accent); border: none; border-radius: 6px; padding: 7px; color: white; font-family: var(--mono); font-size: 11px; cursor: pointer; margin-bottom: 4px; }
+  .inject-btn:hover { background: #6d28d9; }
+  .inject-btn.secondary { background: var(--accent2); }
+  .inject-btn.secondary:hover { background: #0891b2; }
+  .inject-btn.warn { background: var(--warn); color: #000; }
+  .inject-btn.warn:hover { background: #d97706; }
+
+  .cookie-section { padding: 10px; font-family: var(--mono); font-size: 11px; }
+  .cookie-section h4 { color: var(--accent); margin-bottom: 6px; font-size: 12px; }
+  .cookie-input { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px; color: var(--text); font-family: var(--mono); font-size: 11px; outline: none; margin-bottom: 6px; }
+  .cookie-list { max-height: 120px; overflow-y: auto; margin-top: 6px; }
+  .cookie-item { padding: 4px 6px; background: var(--bg); border-radius: 3px; margin-bottom: 2px; display: flex; justify-content: space-between; align-items: center; }
+  .cookie-item span { color: var(--muted); font-size: 10px; }
+  .cookie-item button { background: var(--danger); border: none; color: white; font-size: 9px; padding: 2px 6px; border-radius: 3px; cursor: pointer; }
+
+  #statusbar { height: 24px; background: var(--accent); display: flex; align-items: center; padding: 0 16px; gap: 16px; font-size: 11px; font-family: var(--mono); flex-shrink: 0; }
+  #statusbar.profile-mode { background: var(--warn); color: #000; }
+  .status-item { display: flex; align-items: center; gap: 4px; opacity: 0.9; }
+
+  ::-webkit-scrollbar { width: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+</style>
+</head>
+<body>
+
+<div id="topbar">
+  <div id="logo">STEALTHPROXY</div>
+  <div class="mode-toggle" title="Profile: Chrome opens visibly so SSO/compliance extensions can run">
+    <button class="mode-btn active" id="mode-clean" data-mode="clean">CLEAN</button>
+    <button class="mode-btn" id="mode-profile" data-mode="profile">PROFILE</button>
+  </div>
+  <div id="url-form">
+    <input id="url-input" type="text" placeholder="https://youtube.com — enter URL..." autocomplete="off" spellcheck="false" />
+    <button class="top-btn" id="load-btn">&#9654; LOAD</button>
+    <button class="top-btn" id="refresh-btn">&#8635; REFRESH</button>
+  </div>
+  <div id="ws-status"><div class="ws-dot" id="ws-dot"></div><span id="ws-label">CONNECTING</span></div>
+</div>
+
+<div id="main">
+  <div id="browser-panel">
+    <div id="welcome">
+      <h1>Stealth<span>Proxy</span> v4.2</h1>
+      <p>Live remote browser powered by headless Chrome.<br>Full CSS, JS, and Cloudflare bypass.<br>Choose a mode to get started:</p>
+      <div class="welcome-modes">
+        <div class="welcome-mode-card clean" id="welcome-clean">
+          <h3>Clean Mode</h3>
+          <p>Fresh browser session.<br>Good for public sites.<br>No SSO or extensions.</p>
+        </div>
+        <div class="welcome-mode-card profile" id="welcome-profile">
+          <h3>Profile Mode</h3>
+          <p>Uses your Chrome profile.<br>SSO, cookies, extensions.<br>For corporate/auth sites.</p>
+          <p style="margin-top:8px;font-size:10px;color:var(--muted);">Opens a Chrome window so compliance extensions (e.g. Windows Accounts) can run.</p>
+        </div>
+      </div>
+    </div>
+    <div id="loading-overlay"><div class="spinner"></div><div class="loading-text" id="loading-text">Launching Chrome...</div></div>
+    <canvas id="browser-canvas" width="1366" height="768"></canvas>
+  </div>
+
+  <div id="side-panel">
+    <div class="panel-tabs">
+      <div class="panel-tab active" data-tab="console">CONSOLE</div>
+      <div class="panel-tab" data-tab="inject">INJECT</div>
+      <div class="panel-tab" data-tab="cookies">COOKIES</div>
+    </div>
+    <div class="panel-content active" id="tab-console"><div id="console-log"></div></div>
+    <div class="panel-content" id="tab-inject" style="padding:10px;overflow-y:auto;">
+      <textarea id="inject-code" placeholder="// JS to run in the remote browser page"></textarea>
+      <button class="inject-btn" id="run-inject-btn">&#9654; EXECUTE IN REMOTE PAGE</button>
+    </div>
+    <div class="panel-content" id="tab-cookies" style="overflow-y:auto;">
+      <div class="cookie-section" style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px;margin-bottom:8px;">
+        <h4 style="color:var(--warn);">SSO / Microsoft login (Error 53000)</h4>
+        <p style="font-size:10px;color:var(--muted);line-height:1.5;margin-bottom:4px;">Profile mode runs Chrome with a visible window so the Windows Accounts (compliance) extension can load. If you still see &quot;Device state: Unregistered&quot; or Error 53000:</p>
+        <ul style="font-size:10px;color:var(--muted);margin-left:14px;line-height:1.5;">
+          <li>Ensure the required Chrome extension is installed in your normal Chrome.</li>
+          <li>This PC may need to be Intune-enrolled / compliant with your org policy.</li>
+          <li>You can complete login by hand in the canvas; mouse and keyboard are forwarded to the browser.</li>
+        </ul>
+      </div>
+      <div class="cookie-section">
+        <h4>Export Current Cookies</h4>
+        <button class="inject-btn secondary" id="export-cookies-btn">Export Cookies to File</button>
+        <input class="cookie-input" id="save-label" placeholder="Label (e.g. microsoft-sso)" />
+        <button class="inject-btn warn" id="save-cookies-btn">Save Cookies to Server</button>
+      </div>
+      <div class="cookie-section">
+        <h4>Import Saved Cookies</h4>
+        <button class="inject-btn secondary" id="list-cookies-btn">List Saved Cookie Sets</button>
+        <div class="cookie-list" id="cookie-list"></div>
+        <input class="cookie-input" id="load-label" placeholder="Label to load..." />
+        <button class="inject-btn" id="load-cookies-btn">Load Cookies from Server</button>
+      </div>
+      <div class="cookie-section">
+        <h4>Import from JSON File</h4>
+        <input type="file" id="import-cookie-file" accept=".json" style="font-size:11px;color:var(--muted);margin-bottom:6px;" />
+        <button class="inject-btn secondary" id="import-cookies-btn">Import & Apply Cookies</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="statusbar">
+  <span class="status-item" id="status-mode">MODE: CLEAN</span>
+  <span class="status-item" id="status-url">URL: none</span>
+  <span class="status-item" id="status-fps">FPS: 0</span>
+  <span class="status-item" style="margin-left:auto;">StealthProxy v4.2 + WebMCP</span>
+</div>
+
+<script>
+const canvas = document.getElementById('browser-canvas');
+const ctx = canvas.getContext('2d');
+const img = new Image();
+let ws = null;
+let sessionId = null;
+let frameCount = 0;
+let lastFpsTime = Date.now();
+let remoteW = 1366, remoteH = 768;
+let canvasFocused = false;
+let browserMode = 'clean';
+let profileAvailable = false;
+
+setInterval(() => {
+  const now = Date.now();
+  const fps = Math.round(frameCount / ((now - lastFpsTime) / 1000));
+  document.getElementById('status-fps').textContent = `FPS: ${fps}`;
+  frameCount = 0;
+  lastFpsTime = now;
+}, 1000);
+
+// --- Mode management ---
+function setMode(mode) {
+  browserMode = mode;
+  document.querySelectorAll('.mode-btn').forEach(b => {
+    b.classList.remove('active', 'profile-active');
+  });
+  const activeBtn = document.getElementById(`mode-${mode}`);
+  activeBtn.classList.add(mode === 'profile' ? 'profile-active' : 'active');
+
+  const statusbar = document.getElementById('statusbar');
+  if (mode === 'profile') {
+    statusbar.classList.add('profile-mode');
+    document.getElementById('status-mode').textContent = 'MODE: PROFILE (SSO)';
+  } else {
+    statusbar.classList.remove('profile-mode');
+    document.getElementById('status-mode').textContent = 'MODE: CLEAN';
+  }
+
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'setMode', mode }));
+  }
+  log(`Mode switched to: ${mode.toUpperCase()}`, mode === 'profile' ? 'warn' : 'info');
+}
+
+document.getElementById('mode-clean').addEventListener('click', () => setMode('clean'));
+document.getElementById('mode-profile').addEventListener('click', () => {
+  if (!profileAvailable) {
+    log('Chrome profile not found on this machine', 'error');
+    return;
+  }
+  setMode('profile');
+});
+
+document.getElementById('welcome-clean').addEventListener('click', () => {
+  setMode('clean');
+  document.getElementById('url-input').focus();
+});
+document.getElementById('welcome-profile').addEventListener('click', () => {
+  if (!profileAvailable) {
+    log('Chrome profile not found on this machine', 'error');
+    return;
+  }
+  setMode('profile');
+  document.getElementById('url-input').focus();
+});
+
+// --- WebSocket ---
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}`);
+  window._proxyWS = ws;
+
+  ws.onopen = () => {
+    document.getElementById('ws-dot').classList.add('connected');
+    document.getElementById('ws-label').textContent = 'CONNECTED';
+    log('Connected to server', 'success');
+  };
+
+  ws.onclose = () => {
+    document.getElementById('ws-dot').classList.remove('connected');
+    document.getElementById('ws-label').textContent = 'RECONNECTING';
+    sessionId = null;
+    setTimeout(connectWS, 2000);
+  };
+
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    switch (msg.type) {
+      case 'connected':
+        sessionId = msg.sessionId;
+        profileAvailable = msg.profileAvailable;
+        if (!profileAvailable) {
+          document.getElementById('mode-profile').style.opacity = '0.4';
+          document.getElementById('welcome-profile').style.opacity = '0.4';
+        }
+        log(`Session: ${sessionId}`, 'info');
+        if (msg.profileAvailable) log('Chrome profile detected — Profile mode available', 'success');
+        break;
+
+      case 'frame':
+        remoteW = msg.width || 1366;
+        remoteH = msg.height || 768;
+        img.onload = () => {
+          canvas.width = remoteW;
+          canvas.height = remoteH;
+          ctx.drawImage(img, 0, 0);
+          frameCount++;
+        };
+        img.src = 'data:image/jpeg;base64,' + msg.data;
+        document.getElementById('welcome').style.display = 'none';
+        document.getElementById('loading-overlay').classList.remove('active');
+        document.getElementById('refresh-btn').style.display = '';
+        break;
+
+      case 'navigated':
+        document.getElementById('status-url').textContent = `URL: ${msg.url}`;
+        document.getElementById('url-input').value = msg.url;
+        document.getElementById('welcome').style.display = 'none';
+        document.getElementById('loading-overlay').classList.remove('active');
+        document.getElementById('refresh-btn').style.display = '';
+        Promise.resolve(msg.title).then(t => { if (t) log(`Navigated: ${t}`, 'info'); });
+        break;
+
+      case 'status':
+        document.getElementById('loading-overlay').classList.remove('active');
+        document.getElementById('refresh-btn').style.display = '';
+        log(`Page loaded: ${msg.url}` + (msg.mode === 'profile' ? ' [PROFILE]' : ''), 'success');
+        break;
+
+      case 'modeChanged':
+        log(`Server mode set to: ${msg.mode}`, 'info');
+        break;
+
+      case 'error':
+        document.getElementById('loading-overlay').classList.remove('active');
+        log(`Error: ${msg.message}`, 'error');
+        break;
+
+      case 'eval_result':
+        log(`Result: ${msg.result || msg.error}`, msg.error ? 'error' : 'success');
+        break;
+
+      case 'screenshot':
+        downloadBase64('screenshot.png', msg.data, 'image/png');
+        log('Screenshot saved', 'success');
+        break;
+
+      case 'cookies':
+        downloadJson('cookies.json', msg.cookies);
+        log(`Exported ${msg.cookies.length} cookies`, 'success');
+        break;
+
+      case 'cookiesSaved':
+        log(`Saved ${msg.count} cookies as "${msg.label}"`, 'success');
+        break;
+
+      case 'cookiesLoaded':
+        log(`Loaded ${msg.count} cookies from "${msg.label}"`, msg.count > 0 ? 'success' : 'warn');
+        if (msg.count > 0) log('Refresh the page to apply loaded cookies', 'info');
+        break;
+
+      case 'cookiesSet':
+        log(`Applied ${msg.count} cookies to browser`, 'success');
+        break;
+
+      case 'savedCookiesList':
+        renderCookieList(msg.items);
+        break;
+    }
+  };
+}
+connectWS();
+
+// --- Mouse/keyboard ---
+function scaleCoords(e) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = remoteW / rect.width;
+  const scaleY = remoteH / rect.height;
+  return {
+    x: Math.round((e.clientX - rect.left) * scaleX),
+    y: Math.round((e.clientY - rect.top) * scaleY),
+  };
+}
+
+function sendInput(msg) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+canvas.addEventListener('mousemove', (e) => {
+  const { x, y } = scaleCoords(e);
+  sendInput({ type: 'mousemove', x, y });
+});
+
+canvas.addEventListener('mousedown', (e) => {
+  e.preventDefault();
+  canvas.focus();
+  canvasFocused = true;
+  const { x, y } = scaleCoords(e);
+  const button = e.button === 0 ? 'left' : e.button === 2 ? 'right' : 'middle';
+  sendInput({ type: 'mousedown', x, y, button, clickCount: e.detail || 1 });
+});
+
+canvas.addEventListener('mouseup', (e) => {
+  e.preventDefault();
+  const { x, y } = scaleCoords(e);
+  const button = e.button === 0 ? 'left' : e.button === 2 ? 'right' : 'middle';
+  sendInput({ type: 'mouseup', x, y, button, clickCount: 1 });
+});
+
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const { x, y } = scaleCoords(e);
+  sendInput({ type: 'scroll', x, y, deltaX: e.deltaX, deltaY: e.deltaY });
+}, { passive: false });
+
+canvas.tabIndex = 0;
+canvas.style.outline = 'none';
+
+canvas.addEventListener('keydown', (e) => {
+  if (!canvasFocused) return;
+  if (e.key === 'Escape') { canvasFocused = false; return; }
+  e.preventDefault();
+  sendInput({ type: 'keydown', key: e.key, code: e.code, keyCode: e.keyCode });
+});
+
+canvas.addEventListener('keyup', (e) => {
+  if (!canvasFocused) return;
+  e.preventDefault();
+  sendInput({ type: 'keyup', key: e.key, code: e.code, keyCode: e.keyCode });
+});
+
+canvas.addEventListener('blur', () => { canvasFocused = false; });
+
+// --- Load / Refresh ---
+function loadURL() {
+  let url = document.getElementById('url-input').value.trim();
+  if (!url) return;
+  if (!url.startsWith('http://') && !url.startsWith('https://')) url = 'https://' + url;
+  document.getElementById('url-input').value = url;
+
+  document.getElementById('welcome').style.display = 'none';
+  document.getElementById('loading-overlay').classList.add('active');
+  document.getElementById('loading-text').textContent =
+    browserMode === 'profile' ? 'Launching Chrome (Profile mode — copying profile)...' : 'Launching Chrome & navigating...';
+  document.getElementById('status-url').textContent = `URL: ${url}`;
+
+  log(`Navigating to ${url} [${browserMode.toUpperCase()}]...`, 'info');
+  sendInput({ type: 'navigate', url, mode: browserMode });
+}
+
+document.getElementById('load-btn').addEventListener('click', loadURL);
+document.getElementById('url-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') loadURL();
+});
+
+document.getElementById('refresh-btn').addEventListener('click', () => {
+  const url = document.getElementById('url-input').value.trim();
+  if (!url) return;
+  document.getElementById('loading-overlay').classList.add('active');
+  document.getElementById('loading-text').textContent = 'Refreshing...';
+  log(`Refreshing ${url}...`, 'info');
+  sendInput({ type: 'navigate', url, mode: browserMode });
+});
+
+// --- Inject ---
+document.getElementById('run-inject-btn').addEventListener('click', () => {
+  const code = document.getElementById('inject-code').value.trim();
+  if (!code) return;
+  sendInput({ type: 'evaluate', code, id: Date.now() });
+  log(`Executing: ${code.slice(0, 60)}...`, 'info');
+});
+
+// --- Cookies ---
+document.getElementById('export-cookies-btn').addEventListener('click', () => {
+  sendInput({ type: 'getCookies' });
+});
+
+document.getElementById('save-cookies-btn').addEventListener('click', () => {
+  const label = document.getElementById('save-label').value.trim() || undefined;
+  sendInput({ type: 'saveCookies', label });
+});
+
+document.getElementById('list-cookies-btn').addEventListener('click', () => {
+  sendInput({ type: 'listSavedCookies' });
+});
+
+document.getElementById('load-cookies-btn').addEventListener('click', () => {
+  const label = document.getElementById('load-label').value.trim();
+  if (!label) { log('Enter a label to load', 'warn'); return; }
+  sendInput({ type: 'loadCookies', label });
+});
+
+document.getElementById('import-cookies-btn').addEventListener('click', () => {
+  const fileInput = document.getElementById('import-cookie-file');
+  if (!fileInput.files || !fileInput.files[0]) { log('Select a JSON file first', 'warn'); return; }
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    try {
+      const cookies = JSON.parse(e.target.result);
+      if (!Array.isArray(cookies)) throw new Error('Expected an array');
+      sendInput({ type: 'setCookies', cookies });
+      log(`Importing ${cookies.length} cookies...`, 'info');
+    } catch (err) {
+      log(`Invalid cookie file: ${err.message}`, 'error');
+    }
+  };
+  reader.readAsText(fileInput.files[0]);
+});
+
+function renderCookieList(items) {
+  const el = document.getElementById('cookie-list');
+  if (items.length === 0) {
+    el.innerHTML = '<div style="color:var(--muted);padding:4px;">No saved cookie sets</div>';
+    return;
+  }
+  el.innerHTML = items.map(item => {
+    const date = new Date(item.modified).toLocaleDateString();
+    return `<div class="cookie-item">
+      <span>${item.label} (${date})</span>
+      <button onclick="loadCookieSet('${item.label}')">Load</button>
+    </div>`;
+  }).join('');
+}
+
+window.loadCookieSet = function(label) {
+  document.getElementById('load-label').value = label;
+  sendInput({ type: 'loadCookies', label });
+};
+
+// --- Tabs ---
+document.querySelectorAll('.panel-tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.panel-tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.panel-content').forEach(c => c.classList.remove('active'));
+    tab.classList.add('active');
+    document.getElementById(`tab-${tab.dataset.tab}`).classList.add('active');
+  });
+});
+
+// --- Utilities ---
+function log(msg, type = 'info') {
+  const el = document.getElementById('console-log');
+  const ts = new Date().toLocaleTimeString('en', { hour12: false });
+  const entry = document.createElement('div');
+  entry.className = `log-entry ${type}`;
+  entry.textContent = `${ts}  ${msg}`;
+  el.appendChild(entry);
+  el.scrollTop = el.scrollHeight;
+}
+
+function downloadBase64(filename, data, mime) {
+  const a = document.createElement('a');
+  a.href = `data:${mime};base64,${data}`;
+  a.download = filename;
+  a.click();
+}
+
+function downloadJson(filename, data) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+// Handle URL param
+const initUrl = new URLSearchParams(location.search).get('url');
+if (initUrl) {
+  document.getElementById('url-input').value = initUrl;
+  setTimeout(loadURL, 500);
+}
+
+log('StealthProxy v4.2 — Dual-Mode Browser + WebMCP', 'success');
+</script>
+
+<!-- WebMCP: widget + bridge to headless browser -->
+<script src="/js/webmcp.js"></script>
+<script src="/js/webmcp-bridge.js"></script>
+</body>
+</html>

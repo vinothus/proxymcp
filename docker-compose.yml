@@ -1,0 +1,12 @@
+services:
+  proxymcp:
+    build: .
+    ports:
+      - "3010:3000"   # Proxy UI + MCP — http://localhost:3010, http://localhost:3010/mcp
+      - "4798:4797"   # WebMCP WebSocket
+    environment:
+      - PORT=3000
+      - WEBMCP_PORT=4797
+      - WEBMCP_ADVERTISE_PORT=4798
+      - WEBMCP_SERVER_TOKEN=proxymcp-docker-token
+    command: ["node", "index.js", "--sse"]

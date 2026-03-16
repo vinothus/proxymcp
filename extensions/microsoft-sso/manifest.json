@@ -1,0 +1,6 @@
+{
+  "manifest_version": 3,
+  "name": "Microsoft SSO (ProxyMCP stub)",
+  "version": "1.0.0",
+  "description": "Stub for testing. Replace with real Windows 10 Accounts extension from Chrome Web Store for SSO."
+}
